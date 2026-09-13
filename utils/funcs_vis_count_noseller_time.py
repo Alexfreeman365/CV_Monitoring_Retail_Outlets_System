@@ -186,6 +186,42 @@ def visitors_counting(cam_name, new_shapes, date, mean_threshold, window_next, s
     return visitors
 
 
+def _absence_by_hour(appearance_times, date, hour_start, hour_end,
+                     absence_threshold, count_opening_gap=False):
+    """Split qualifying absence intervals across their actual clock hours.
+
+    An interval is considered an absence only when its full duration reaches the
+    configured threshold.  Once it qualifies, every minute in the interval is
+    counted, preserving the historical business rule used by ``noSeller_time``.
+    """
+    opening_time = datetime.strptime(date + str(hour_start).zfill(2), '%y%m%d%H')
+    closing_time = datetime.strptime(date + str(hour_end).zfill(2), '%y%m%d%H')
+    minutes_by_hour = {str(hour): 0.0 for hour in range(hour_start, hour_end)}
+
+    intervals = list(zip(appearance_times, appearance_times[1:]))
+    if count_opening_gap and appearance_times[0] > opening_time:
+        intervals.insert(0, (opening_time, appearance_times[0]))
+    if appearance_times[-1] < closing_time:
+        intervals.append((appearance_times[-1], closing_time))
+
+    for interval_start, interval_end in intervals:
+        duration_minutes = (interval_end - interval_start).total_seconds() / 60
+        if duration_minutes < absence_threshold:
+            continue
+
+        current = max(interval_start, opening_time)
+        bounded_end = min(interval_end, closing_time)
+        while current < bounded_end:
+            next_hour = current.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+            part_end = min(next_hour, bounded_end)
+            hour = str(current.hour)
+            if hour in minutes_by_hour:
+                minutes_by_hour[hour] += (part_end - current).total_seconds() / 60
+            current = part_end
+
+    return {hour: int(round(minutes)) for hour, minutes in minutes_by_hour.items()}
+
+
 def noSeller_time(cam_name, new_shapes, date, absence_threshold=10, cwd_path=os.getcwd()):
     # Get the standard hours for the specific outlet camera
     columns, hour_start, hour_end = base_columns_hours(cam_name, cwd_path)
@@ -199,56 +235,10 @@ def noSeller_time(cam_name, new_shapes, date, absence_threshold=10, cwd_path=os.
             column = ['origin_file_name']
             shapes = shapes[column].copy()
 
-            shapes['date'] = shapes['origin_file_name'].apply(lambda x: int(x[0:6])).astype('str')
-            shapes['hour'] = shapes['origin_file_name'].apply(lambda x: int(x[6:8])).astype('str')
-
             # Get photos with people
             df_ones = shapes.drop_duplicates(subset='origin_file_name').copy()
             df_ones['dt'] = df_ones['origin_file_name'].apply(
                 lambda x: datetime.strptime(x[:12], '%y%m%d%H%M%S'))
-
-            # Find missing hours and create milestones from them
-            existing_hours = list(set(df_ones['hour']))
-            normal_hours = columns[1:][:-1]
-            normal_hours.append(str(hour_end))  # Append the last hour for safety time shift
-            missing_hours = [hour for hour in normal_hours if hour not in existing_hours]
-            missing_hours_rows = []
-            for hour in missing_hours:
-                current_date = datetime.strptime(df_ones.iloc[0]['date'] + str(hour), '%y%m%d%H')
-                row = {'origin_file_name': 'auto_insert', 'date': df_ones.iloc[0]['date'],
-                       'hour': hour, 'dt': current_date}
-                missing_hours_rows.append(row)
-            full_ones = pd.concat([df_ones, pd.DataFrame(missing_hours_rows)])
-            full_ones = full_ones.sort_values('dt')
-
-            # Shift the time column to calculate the difference
-            full_ones['dt_shift'] = full_ones['dt'].shift(1, fill_value=full_ones['dt'].iloc[0])
-            full_ones['dt_delta'] = full_ones['dt'] - full_ones['dt_shift']
-
-            # Ensure minutes column is numeric
-            full_ones['minutes'] = pd.to_numeric(full_ones['dt_delta'].dt.seconds / 60, errors='coerce')
-            full_ones['minutes'] = full_ones['minutes'].fillna(0)  # Fill NaN values with 0
-
-            # Compare with the threshold
-            full_ones['thresholded'] = round(
-                full_ones['minutes'].where(full_ones['minutes'] >= absence_threshold, 0)).astype('int')
-            full_ones['thresholded_rshift'] = full_ones['thresholded'].shift(-1, fill_value=0)
-
-            # Aggregate the time of absence above the threshold by the hour
-            full_no_seller_time = pd.pivot_table(
-                full_ones, values='thresholded_rshift', index='date',
-                columns='hour', aggfunc='sum').reset_index()
-
-            # If the time is more than 60 minutes, then move the rest to the next hour
-            for i, val in enumerate(full_no_seller_time.iloc[0, 1:]):
-                if val > 60:
-                    if (val - 60) == 1:  # Accounting for rounding inaccuracies
-                        full_no_seller_time.iloc[0, i + 2] = 0
-                    else:
-                        val_over2 = full_no_seller_time.iloc[0, i + 2]
-                        full_no_seller_time.iloc[0, i + 2] = (val - 60) + val_over2
-                    full_no_seller_time.iloc[0, i + 1] = 60
-            full_no_seller_time = full_no_seller_time.iloc[:, :-1]
 
             # handle morning lateness
             # determine the store opening time
@@ -260,29 +250,21 @@ def noSeller_time(cam_name, new_shapes, date, absence_threshold=10, cwd_path=os.
             # count real detections (excluding auto_insert)
             real_detections = len(df_ones[df_ones['origin_file_name'] != 'auto_insert'])
 
-            # compute lateness in minutes
-            if first_appearance > opening_time:
-                late_minutes = (first_appearance - opening_time).total_seconds() / 60
-
-                # count lateness ONLY if:
-                # 1. within the first hour
-                # 2. enough real detections during the day (more than 5)
-                first_hour_end = opening_time + timedelta(hours=1)
-
-                # if too few detections (< 5), ignore all and treat the day as empty
-                if real_detections < 5:
-                    # do not add morning lateness at all
-                    pass
-                elif late_minutes > absence_threshold and first_appearance <= first_hour_end:
-                    opening_hour = str(hour_start)
-                    if opening_hour in full_no_seller_time.columns:
-                        full_no_seller_time[opening_hour] = full_no_seller_time[opening_hour] + int(late_minutes)
-                    else:
-                        full_no_seller_time[opening_hour] = int(late_minutes)
-
-            full_no_seller_time['sum'] = full_no_seller_time.iloc[:, 1:12].sum(axis=1)
+            # Preserve the established opening rule: with detections in the
+            # opening hour, lateness is counted only for a sufficiently observed
+            # day; if the whole opening hour is empty, count from opening.
+            count_opening_gap = (
+                first_appearance.hour > hour_start or
+                (real_detections >= 5 and first_appearance <= opening_time + timedelta(hours=1))
+            )
+            hourly_absence = _absence_by_hour(
+                sorted(df_ones['dt'].tolist()), date, hour_start, hour_end,
+                absence_threshold, count_opening_gap=count_opening_gap)
+            full_no_seller_time = pd.DataFrame([hourly_absence])
+            full_no_seller_time.insert(0, 'date', datetime.strptime(date, '%y%m%d'))
+            full_no_seller_time['sum'] = full_no_seller_time[
+                [str(hour) for hour in range(hour_start, hour_end)]].sum(axis=1)
             full_no_seller_time.columns.name = None
-            full_no_seller_time['date'] = pd.to_datetime(full_no_seller_time['date'], format='%y%m%d')
 
             # Use the integer type for better human understanding
             int_columns = {c: 'int' for c in full_no_seller_time.columns if c != 'date'}
