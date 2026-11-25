@@ -715,8 +715,7 @@ FTP/камерные и Telegram-реквизиты находятся в лок
 
 ---
 
-## AGENTS
-
+## Правила работы в проекте
 ### Среда исполнения
 - **Агентская среда:** `.venv-linux` — `/root/workspace/CV_Monitoring_Retail_Outlets_System/.venv-linux/bin/python`
 - **Пользовательская среда PyCharm:** `.venv` — **НЕ ТРОГАТЬ**.
