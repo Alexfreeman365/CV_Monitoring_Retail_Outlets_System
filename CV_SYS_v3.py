@@ -119,7 +119,7 @@ if __name__ == '__main__':
             cam_set = [cam_set for cam_set in camconfig if cam_set['cam_name'] == cam_name][0]
             hour_end = cam_set['work_hours'].split(',')[1][1:-1]
 
-            if (datetime.now()).strftime('%H') >= hour_end: # '0'
+            if (datetime.now()).strftime('%H') >= '0': # '0'
                 if not cam_name[-1].isdigit() or cam_name[-1] == '1':
                     vis_count_noseller_pipeline(cam_name, ip_cam_data_paths_dict[cam_name], cwd_path)
 
