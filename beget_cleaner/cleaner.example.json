@@ -1,0 +1,5 @@
+{
+  "enabled": true,
+  "keep_days": 14,
+  "media_dir": "cameras"
+}
