@@ -1,6 +1,8 @@
 import os
 import ast
 import sqlite3
+import time
+from contextlib import closing
 from datetime import datetime
 from urllib.parse import quote
 
@@ -36,6 +38,10 @@ class DatabaseSchemaError(RuntimeError):
     """A known project database does not provide a required compatible table."""
 
 
+class DatabaseBackupError(RuntimeError):
+    """SQLite could not create or verify the requested database copy."""
+
+
 def _cwd(cwd_path=None):
     return os.path.abspath(os.fspath(cwd_path)) if cwd_path is not None else os.getcwd()
 
@@ -64,6 +70,23 @@ def _connect(cwd_path=None, read_only=False):
     conn.execute('PRAGMA busy_timeout = 15000')
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def backup_database_file(source_path, target_path, *, check_integrity=False):
+    """Copy committed data, including WAL, using SQLite's backup API."""
+    def check_progress(status, remaining, total):
+        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and time.monotonic() >= deadline:
+            raise sqlite3.OperationalError(f'Backup timed out: {target_path}')
+
+    try:
+        with closing(sqlite3.connect(_readonly_uri(source_path), uri=True, timeout=15)) as source:
+            with closing(sqlite3.connect(target_path, timeout=15)) as target:
+                deadline = time.monotonic() + 15
+                source.backup(target, progress=check_progress)
+                if check_integrity and target.execute('PRAGMA integrity_check(1)').fetchone()[0] != 'ok':
+                    raise sqlite3.DatabaseError(f'Invalid database snapshot: {source_path}')
+    except sqlite3.Error as error:
+        raise DatabaseBackupError(f'{target_path}: {error}') from error
 
 
 def _table_names(conn):
