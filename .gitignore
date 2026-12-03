@@ -68,3 +68,5 @@ Thumbs.db
 *.pem
 secrets/
 /db/cv.db
+
+/utils/contacts.local.json
