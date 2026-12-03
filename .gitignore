@@ -41,3 +41,5 @@ Thumbs.db
 
 # Результаты сборки (PyInstaller и др.)
 *.spec
+
+/04_CVdbViewer_v3.exe
